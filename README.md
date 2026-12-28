@@ -1,109 +1,132 @@
 # mol1-finetune-audit
 
-Fine-tuning [Mol-1](https://github.com/molence/Mol-1) on one GPU, and what it
-does to the checkpoint. Scripts, logs, and measured results.
-
-Fine-tuning at the learning rate Mol-1's own demo script uses makes the model
-worse within 150 steps. Lowering the learning rate by 10x removes most of that.
+Measurements of what fine-tuning does to the [Mol-1](https://github.com/molence/Mol-1)
+`mol-1-base` checkpoint at three learning rates, on one GPU. Scripts, logs and
+parsed results.
 
 ## Method
 
-1. Start from the public `mol-1-base` checkpoint.
-2. Take 38 PDB structures. Train on 32, hold 6 back.
-3. Score the untouched checkpoint on the 6 held-out structures. This is the
-   control.
-4. Fine-tune three copies for 150 steps, varying only the learning rate:
-   `1e-3` (the demo script's value), `1e-4`, `1e-5`.
-5. Score each on the same 6 structures.
+Checkpoint: `mol-1-base`, 576.79M parameters, SHA of Mol-1 source
+`442a4df50f0b299c52dc89d0fd30491cae39f0a8`.
 
-Scoring is LDDT: how close the predicted shape is to the measured one. Higher
-is better, 1.0 is perfect. Figures below are the average over the held-out
-structures.
+Data: 38 PDB structures, 480 to 2,186 modeled residues, 1 to 6 chains. 32 used
+for training (337 entries), 6 held out (40 entries). MSAs enabled, from Mol-1's
+own `mmcif_msa_template` archive, 7,074 sequences, 0 shards missing.
+
+Runs, in order:
+
+1. `--eval_only` on the untouched checkpoint, scoring the 6 held-out
+   structures.
+2. Three fine-tuning runs of 150 steps each, varying only `--lr`: 1e-3, 1e-4,
+   1e-5. Warmup 20 steps, `--train_crop_size 256`, `--diffusion_batch_size 8`,
+   evaluated on the same 6 structures at step 0 and step 149.
+
+Metric: LDDT, `lddt/complex/mean.avg`, averaged over the held-out structures.
+Range 0 to 1, higher is closer to the measured structure.
+
+Hardware: one `ml.g6e.xlarge` (NVIDIA L40S, 44.44 GiB usable) per run, as
+SageMaker training jobs. `PYTORCH_ALLOC_CONF=expandable_segments:True` set in
+all runs.
 
 ## Results
 
-The untouched checkpoint scores 0.9148.
+Untouched checkpoint: 0.9148.
 
-| learning rate | score after 150 steps | change |
-|---|---|---|
-| 1e-3 (demo default) | 0.8663 | -0.0484 |
-| 1e-4 | 0.9031 | -0.0107 |
-| 1e-5 | 0.9022 | -0.0127 |
+Live weights:
 
-At 1e-3 every aggregate the evaluator reports moves together: best 0.8721,
-worst 0.8598, median 0.8665, mean 0.8663. Training loss ends highest at 1e-3 of
-the three arms. No run crashed and no NaN appeared in any log.
+| `--lr` | step 0 | step 149 | change |
+|---|---|---|---|
+| 1e-3 | 0.9147 | 0.8663 | -0.0484 |
+| 1e-4 | 0.9138 | 0.9031 | -0.0107 |
+| 1e-5 | 0.9149 | 0.9022 | -0.0127 |
 
-## Learning rate schedule in the shipped recipe
+EMA weights (decay 0.999):
 
-From Mol-1's source:
+| `--lr` | step 0 | step 149 | change |
+|---|---|---|---|
+| 1e-3 | 0.9139 | 0.9079 | -0.0060 |
+| 1e-4 | 0.9144 | 0.9174 | +0.0030 |
+| 1e-5 | 0.9143 | 0.9164 | +0.0021 |
 
-- `finetune_demo.sh` passes `--lr 0.001`.
-- Mol-1 includes `FinetuneLRScheduler` (cosine annealing), but it is only
-  constructed when `finetune_params_with_substring` is set. The demo does not
-  set it, so `is_finetune` is false and the scheduler is skipped.
-- The pretraining schedule runs instead: warm up to 1e-3, hold flat at 1e-3
-  until step 50,000, then decay 5%.
+At 1e-3, step 149, live weights, by aggregate: best 0.8721, worst 0.8598,
+median 0.8665, mean 0.8663, random 0.8620.
+
+Training loss, mean of the last 5 steps: 1.50 at 1e-3, 1.33 at 1e-4, 1.35 at
+1e-5.
+
+Spread across the four independent step-0 evaluations: 0.9147, 0.9138, 0.9149,
+0.9148.
+
+All three runs exited 0. No NaN or Inf in any log. Median step time 7.6 to
+7.7 s.
+
+## Learning rate in `finetune_demo.sh`
+
+Read from Mol-1 source at the commit above:
+
+- `finetune_demo.sh` passes `--lr 0.001 --warmup_steps 2000 --max_steps 100000`.
+- It does not set `finetune_params_with_substring`, which defaults to `[""]`.
+- `train.py:246` computes `is_finetune = len(finetune_params[0]) > 0`, which is
+  false for that default, so `FinetuneLRScheduler` (cosine annealing,
+  `min_lr_ratio` 0.1) is not constructed.
+- The `af3` schedule runs instead: linear warmup to `lr`, then
+  `lr * 0.95 ** (step // decay_every_n_steps)` with `decay_every_n_steps`
+  50,000. The rate reaches 1e-3 at step 2,000 and holds there until step
+  50,000.
 - `grad_clip_norm` defaults to 10.
-
-So `finetune_demo.sh` trains at a pretraining learning rate on a schedule that
-does not decay, with the fine-tuning scheduler inactive.
-
-To fine-tune Mol-1: set `--lr` to 1e-4 or below, set
-`finetune_params_with_substring` if you want the cosine schedule, and consider
-lowering `--grad_clip_norm`.
+- `adam.use_adamw` is false: plain Adam, `weight_decay` 1e-8.
+- EMA at decay 0.999 is on by default.
 
 ## Limits
 
 1. No collapse was observed. 150 steps is 7.5% of the demo's 2,000-step warmup.
-   These figures show degradation starting, not a model failing.
-2. 1e-4 and 1e-5 came out the same, -0.011 against -0.013. A further 10x cut
-   changed nothing, so roughly 0.012 of the drop is not caused by the learning
-   rate. Either there is a floor from training on 32 structures, or the final
-   scoring run is noisier than the spread across four independent step-0
-   evaluations (0.0006) indicates. Each arm was scored once, which cannot
-   separate the two. Only the 1e-3 figure, four times larger, is firm.
-3. EMA cannot be credited. Mol-1 keeps an averaged copy of the weights at decay
-   0.999, and it held its score in every arm, but `0.999 ** 150 = 0.86`, so
-   after 150 steps that copy is still 86% the original checkpoint.
-4. Scale: 32 training structures, 6 held out, 150 steps, crop size 256.
+2. The 1e-4 and 1e-5 changes, -0.0107 and -0.0127, are within 0.002 of each
+   other. A 10x learning rate reduction between them changed the result by less
+   than the gap to zero, so roughly 0.012 of both is not attributable to the
+   learning rate. Each arm was evaluated once at step 149, which does not
+   distinguish a floor from evaluation noise.
+3. The EMA figures do not establish that EMA prevents degradation.
+   `0.999 ** 150 = 0.861`, so after 150 steps the EMA weights remain 86% the
+   starting checkpoint by that weighting.
+4. Scope: 32 training structures, 150 steps, crop size 256, one GPU, one seed.
 
-## Hardware
+## Memory
 
-One NVIDIA L40S (48 GB, 44.44 GiB usable):
+On one L40S (44.44 GiB usable), with `expandable_segments:True`:
 
-- Crop size 256, diffusion batch 8: fits. Peak 31.8 GiB, about 13 GiB spare,
-  7.7 s per step.
-- Crop size 384: out of memory, from fragmentation rather than demand. At
-  failure it held 34.6 GiB of live tensors with 8.5 GiB reserved and unused.
-  `PYTORCH_ALLOC_CONF=expandable_segments:True` is what made crop 256 viable.
+| configuration | result | peak |
+|---|---|---|
+| crop 256, `diffusion_batch_size` 8 | completed 150 steps | 31.8 GiB |
+| crop 384, `diffusion_batch_size` 8 | OOM at step 14 | 43.54 GiB |
+| crop 384, `diffusion_batch_size` 48 | OOM at step 11 | 43.87 GiB |
 
-Our first sizing estimate said crop 384 would fit. It was wrong because the run
-that would have shown otherwise was too short. A short run can show that a
-configuration fails; it cannot show that one works.
+At the crop 384 failures the allocator reported 34.56 GiB and 31.86 GiB
+allocated against 8.45 GiB and 11.47 GiB reserved but unallocated. The
+configuration that allocated less failed earlier and held more unallocated
+reserve.
+
+Baseline evaluation alone peaked at 10.13 GiB.
+
+## Running the scripts
+
+Each script runs as a single-GPU SageMaker training job in a PyTorch 2.10 /
+CUDA 13.0 container and takes no arguments. It clones Mol-1, installs it,
+downloads the checkpoint and the 9.8 GB MSA archive, fetches its structures
+from RCSB, runs the arms, and writes a JSON summary plus one log per arm to the
+job's output path. The job behind the results here billed 6,020 s, of which
+about 930 s was downloading the checkpoint and the MSA archive. Compute cost
+for every run behind this repository, including the failed attempts: $7.48.
 
 ## Contents
 
 ```
-stability_probe.py   learning rate experiment, runs on the GPU host
-memory_probe.py      memory and fragmentation experiment
+stability_probe.py   the learning rate runs and the baseline evaluation
+memory_probe.py      the crop 384 memory runs
+VERIFICATION.md      parser bugs found, and the checks run against them
 results/
-  baseline_eval.log            scoring the untouched checkpoint (control)
-  lr1e-3_demo_default.log      full log, 150 steps
+  baseline_eval.log            untouched checkpoint
+  lr1e-3_demo_default.log
   lr1e-4.log
   lr1e-5.log
-  stability_probe.json         parsed metrics
+  stability_probe.json         parsed metrics, per-step GPU occupancy summary
 ```
-
-The scripts download the Mol-1 checkpoint and MSA data themselves, and ran as
-single-GPU SageMaker training jobs. Total compute cost for the above: about
-$7.50.
-
-## Note on the figures
-
-An earlier version of the parser selected the headline score by taking the
-shortest metric name containing `lddt`. On real output that is `plddt_loss`, a
-loss, which rises as the model gets worse, so both low-learning-rate arms
-appeared to have damaged the model. The same bug also mislabeled which blocks
-were EMA. Every figure here was recomputed against `lddt/complex/mean.avg`, and
-the parser now names that key. See the history of `stability_probe.py`.
