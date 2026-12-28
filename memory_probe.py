@@ -26,7 +26,7 @@ What this changes, and why each change is the one that matters:
 
   - MSA depth is recorded per structure. If the peak correlates with depth, the
     precomputed archive's depth becomes the thing that has to be checked before
-    anyone trusts these numbers on a different dataset -- upstream's 95 GiB
+    anyone trusts these numbers on a different dataset. Upstream's 95 GiB
     claim is most easily explained by deeper MSAs than this archive carries.
 
 Every structure below was verified locally on 2026-12-27 before this job was
@@ -78,8 +78,8 @@ MSA_ON = ["--data.msa.enable_prot_msa", "true"]
 # True tensor demand at d8 is therefore about 34.6 GiB against a 44.44 GiB card.
 # If the stranded reserve can be recovered, the configuration has roughly 10 GiB
 # of real headroom; if it cannot, the L40S is out regardless of flags. PyTorch
-# names its own mitigation in the error -- expandable_segments:True, which backs
-# the allocator with growable virtual mappings instead of fixed segments -- so
+# names its own mitigation in the error: expandable_segments:True, which backs
+# the allocator with growable virtual mappings instead of fixed segments, so
 # every arm below sets it. That is a HYPOTHESIS these runs test, not a fix this
 # code claims; the control is the first soak, already measured.
 #
@@ -407,7 +407,7 @@ OOM = re.compile(r"CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILE
 # An earlier version of this anchored both patterns with ^ and recovered exactly
 # one step out of fourteen, because step 0 was the only line that happened to
 # begin cleanly. The synthetic test fixture used clean line starts, so it passed
-# while the real log did not -- see test_per_step_attribution below, which now
+# while the real log did not. See test_per_step_attribution below, which now
 # carries a tqdm prefix for that reason.
 STEP_LINE = re.compile(
     r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),(\d{3})[^\n]*?Step (\d+) train metrics")
@@ -426,7 +426,7 @@ def per_step_peaks(log_path, series):
 
     A caveat that decides how this is read: nvidia-smi reports what the process
     holds, and torch's caching allocator does not hand memory back between
-    steps. Occupancy is therefore close to monotonic within a run -- step 0's
+    steps. Occupancy is therefore close to monotonic within a run: step 0's
     autotuning high-water stays on the card through step 1 and beyond. So a
     "per-step peak distribution" would mostly describe the allocator's history
     rather than any single step's demand, and a median or p95 over it would be
@@ -437,7 +437,7 @@ def per_step_peaks(log_path, series):
     run that is still climbing at step 140 is fragmenting or leaking, and its
     headroom is a countdown rather than a margin. The second shape is the one
     that OOMs in production on a long job, and the only way to see it is to run
-    long enough for the curve to flatten -- which is what this probe is for.
+    long enough for the curve to flatten, which is what this probe is for.
 
     So: per-step occupancy is reported as a curve, plus where it plateaued and
     how much it grew after warmup. The first sample of each window is dropped,
@@ -565,7 +565,7 @@ def soak():
             # The RAW series, kept whatever happens above. The first soak lost
             # every occupancy curve to a regex that matched one step in
             # fourteen, and because only the running maximum had been persisted
-            # there was nothing to re-derive them from -- a parsing bug destroyed
+            # there was nothing to re-derive them from. A parsing bug destroyed
             # 35 minutes of GPU time that the saved logs could otherwise have
             # rebuilt offline. Samples are small (two numbers at 0.5 s), so the
             # cost of keeping them is nothing against the cost of a rerun.

@@ -13,8 +13,8 @@ mechanism is a bug-shaped default:
   - finetune_demo.sh passes --lr 0.001 --warmup_steps 2000 --max_steps 100000.
   - It does NOT set finetune_params_with_substring, which defaults to [""].
     train.py computes is_finetune = len(finetune_params[0]) > 0, which is FALSE
-    for the default, so FinetuneLRScheduler -- the cosine-annealing schedule
-    with min_lr_ratio 0.1 that exists precisely for fine-tuning -- is never
+    for the default, so FinetuneLRScheduler (the cosine-annealing
+    schedule with min_lr_ratio 0.1 that exists for fine-tuning) is never
     constructed. It is dead code unless you opt in.
   - What runs instead is the af3 PRETRAINING schedule: linear warmup to lr,
     then lr * 0.95 ** (step // decay_every_n_steps) with decay_every_n_steps
@@ -31,7 +31,7 @@ fixes it. This probe distinguishes them.
 
 Design. Three arms at lr 1e-3 (the demo's own value, the control we expect to
 degrade), 1e-4 and 1e-5, each 150 steps with warmup cut to 20 so the run
-actually REACHES its target rate instead of dying in warmup -- the memory soak
+actually REACHES its target rate instead of dying in warmup. The memory soak
 OOMed at step 14 of a 2000-step warmup, having reached 7e-6, which is 0.7% of
 the demo's peak and the reason it was silent on stability.
 
@@ -90,8 +90,8 @@ TRAIN_SLOT = "weightedPDB_before210930_v20260101"
 
 STEPS = 150
 # Warmup cut from the demo's 2000 to 20 so each arm actually reaches its target
-# rate. At 2000 the memory soak died at step 14 having reached 7e-6 -- 0.7% of
-# the demo's 1e-3 -- which is why it could say nothing about stability.
+# rate. At 2000 the memory soak died at step 14 having reached 7e-6, which is
+# 0.7% of the demo's 1e-3, and why it could say nothing about stability.
 WARMUP = 20
 # lr 1e-3 is the demo's OWN value and the control: if the recipe is the problem,
 # this is the arm that degrades. 1e-4 and 1e-5 are the sane fine-tuning range.
@@ -413,7 +413,7 @@ def prepare_dataset():
     test_dir = prepare_split(cif_root, "test")
     # finetune_demo.sh guards on "${FINETUNE_DATA_DIR}/indices.csv" existing, and
     # that guard sits AFTER its DRY_RUN exit, so a dry run cannot catch a wrong
-    # path -- a run died in 0.5 s on exactly this, after paying 830 s for the MSA
+    # path. A run died in 0.5 s on exactly this, after paying 830 s for the MSA
     # archive, because the split wrote train/indices.csv and test/indices.csv and
     # left nothing at the top level. FINETUNE_DATA_DIR is therefore pointed at
     # the TRAIN split, and this assertion mirrors the script's own guard so the
@@ -444,7 +444,7 @@ OOM = re.compile(r"CUDA out of memory|OutOfMemoryError|CUBLAS_STATUS_ALLOC_FAILE
 # An earlier version of this anchored both patterns with ^ and recovered exactly
 # one step out of fourteen, because step 0 was the only line that happened to
 # begin cleanly. The synthetic test fixture used clean line starts, so it passed
-# while the real log did not -- see test_per_step_attribution below, which now
+# while the real log did not. See test_per_step_attribution below, which now
 # carries a tqdm prefix for that reason.
 STEP_LINE = re.compile(
     r"(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),(\d{3})[^\n]*?Step (\d+) train metrics")
@@ -463,7 +463,7 @@ def per_step_peaks(log_path, series):
 
     A caveat that decides how this is read: nvidia-smi reports what the process
     holds, and torch's caching allocator does not hand memory back between
-    steps. Occupancy is therefore close to monotonic within a run -- step 0's
+    steps. Occupancy is therefore close to monotonic within a run: step 0's
     autotuning high-water stays on the card through step 1 and beyond. So a
     "per-step peak distribution" would mostly describe the allocator's history
     rather than any single step's demand, and a median or p95 over it would be
@@ -474,7 +474,7 @@ def per_step_peaks(log_path, series):
     run that is still climbing at step 140 is fragmenting or leaking, and its
     headroom is a countdown rather than a margin. The second shape is the one
     that OOMs in production on a long job, and the only way to see it is to run
-    long enough for the curve to flatten -- which is what this probe is for.
+    long enough for the curve to flatten, which is what this probe is for.
 
     So: per-step occupancy is reported as a curve, plus where it plateaued and
     how much it grew after warmup. The first sample of each window is dropped,
@@ -542,8 +542,8 @@ def per_step_peaks(log_path, series):
 
 # "Step 150, eval recentPDB_1536_sample384_0925: {'lddt.avg': np.float64(0.81), ...}"
 # Unanchored, like the step regexes above and for the same reason: tqdm writes
-# its progress bar without a trailing newline, so a logger timestamp -- and
-# anything after it -- can land in the middle of a line. An ^-anchored pattern
+# its progress bar without a trailing newline, so a logger timestamp, and
+# anything after it, can land in the middle of a line. An ^-anchored pattern
 # recovered 1 training step out of 14 in the soak.
 EVAL_LINE = re.compile(r"Step (\d+), eval ([A-Za-z0-9_.-]+): (\{[^}]*\})")
 METRIC_KV = re.compile(r"'([A-Za-z0-9_./]+)': (?:np\.float64\()?(-?[0-9.]+(?:e[+-]?\d+)?)")
@@ -579,7 +579,7 @@ def parse_eval(log_path):
 
     Returns one entry per (step, test set, EMA-or-not) block. EMA matters: the
     runner evaluates the live weights AND the EMA shadow, and with ema_decay
-    0.999 those can diverge sharply -- the EMA copy is the one most likely to
+    0.999 those can diverge sharply. The EMA copy is the one most likely to
     survive a bad learning rate, so reporting only one of them would hide half
     the story.
     """
@@ -607,7 +607,7 @@ def parse_eval(log_path):
 
 # The one number arms are compared by, named exactly. An earlier version of
 # this probe took "the shortest key containing lddt" as the aggregate, which on
-# real output selected ema0.999_plddt_loss.avg -- a LOSS. It made both low-LR
+# real output selected ema0.999_plddt_loss.avg, a LOSS. It made both low-LR
 # arms look like they had damaged the model. Name the metric; do not infer it.
 HEADLINE_KEYS = ("lddt/complex/mean.avg", "lddt/complex/median.avg")
 
@@ -616,7 +616,7 @@ def headline_lddt(entries):
     """One number to compare arms by: mean LDDT over the held-out complexes.
 
     Returns None rather than guessing if the evaluator emitted neither
-    preferred key -- a missing headline aborts the sweep upstream, which is the
+    preferred key. A missing headline aborts the sweep upstream, which is the
     correct outcome, where a plausible-looking wrong number is not.
     """
     best = None
@@ -646,7 +646,7 @@ def train_flags(train_dir, test_dir):
         # means "use every row in indices_fpath".
         f"--data.{TEST_SLOT}.base_info.pdb_list", "",
         # Two independent guards on evaluation cost. The slot's
-        # cropping_configs.crop_size defaults to -1 -- no crop at all -- which on
+        # cropping_configs.crop_size defaults to -1, meaning no crop at all, which on
         # a large assembly costs more than the training it is judging.
         f"--data.{TEST_SLOT}.cropping_configs.crop_size", "384",
         "--test_max_n_token", "768",
