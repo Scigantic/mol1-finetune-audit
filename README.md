@@ -1,8 +1,21 @@
 # mol1-finetune-audit
 
-Measurements of what fine-tuning does to the [Mol-1](https://github.com/molence/Mol-1)
-`mol-1-base` checkpoint at three learning rates, on one GPU. Scripts, logs and
-parsed results.
+Measurements on [Mol-1](https://github.com/molence/Mol-1) `mol-1-base`, one GPU.
+
+Fine-tuning runs on a single 48 GB L40S (44.44 GiB usable) at
+`--train_crop_size 256` with `--diffusion_batch_size 8` and
+`PYTORCH_ALLOC_CONF=expandable_segments:True`. A 1,500-step run completed at a
+peak of 32.68 GiB. Median and mean per-step occupancy did not rise across those
+steps.
+
+At `--train_crop_size 384` it runs out of memory at step 14, holding 8.45 GiB
+reserved and unallocated at the failure.
+
+No run improved the model. Held-out LDDT fell at every learning rate tested
+over 150 steps: by 0.0484 at the 1e-3 that `finetune_demo.sh` passes, 0.0107 at
+1e-4 and 0.0127 at 1e-5, against 0.9148 for the untouched checkpoint.
+
+Scripts, logs and parsed metrics for those runs follow.
 
 ## Method
 
