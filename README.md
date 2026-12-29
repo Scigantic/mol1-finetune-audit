@@ -20,6 +20,8 @@ Runs, in order:
 2. Three fine-tuning runs of 150 steps each, varying only `--lr`: 1e-3, 1e-4,
    1e-5. Warmup 20 steps, `--train_crop_size 256`, `--diffusion_batch_size 8`,
    evaluated on the same 6 structures at step 0 and step 149.
+3. One fine-tuning run of 1,500 steps at the same crop and batch size, for
+   memory only, with no evaluation.
 
 Metric: LDDT, `lddt/complex/mean.avg`, averaged over the held-out structures.
 Range 0 to 1, higher is closer to the measured structure.
@@ -88,7 +90,12 @@ Read from Mol-1 source at the commit above:
 3. The EMA figures do not establish that EMA prevents degradation.
    `0.999 ** 150 = 0.861`, so after 150 steps the EMA weights remain 86% the
    starting checkpoint by that weighting.
-4. Scope: 32 training structures, 150 steps, crop size 256, one GPU, one seed.
+4. Scope: 32 training structures, crop size 256, one GPU, one seed. The LDDT
+   figures come from 150-step runs.
+5. The memory figures cover 1,500 batches drawn from 337 entries built on 38
+   structures. The peak tracks the largest assembly sampled, so a dataset with
+   a different size distribution moves the tail by an amount these runs do not
+   bound.
 
 ## Memory
 
@@ -96,7 +103,8 @@ On one L40S (44.44 GiB usable), with `expandable_segments:True`:
 
 | configuration | result | peak |
 |---|---|---|
-| crop 256, `diffusion_batch_size` 8 | completed 150 steps | 31.8 GiB |
+| crop 256, `diffusion_batch_size` 8 | completed 1,500 steps | 32.68 GiB |
+| crop 256, `diffusion_batch_size` 8 | completed 150 steps, 3 runs | 31.8 GiB |
 | crop 384, `diffusion_batch_size` 8 | OOM at step 14 | 43.54 GiB |
 | crop 384, `diffusion_batch_size` 48 | OOM at step 11 | 43.87 GiB |
 
@@ -107,21 +115,48 @@ reserve.
 
 Baseline evaluation alone peaked at 10.13 GiB.
 
+### Occupancy over 1,500 steps at crop 256
+
+Per-step occupancy, steps 5 to 1,499, in MiB: min 13,599, median 22,941,
+p95 29,343, p99 31,191, max 33,463. Median step time 7.4 s. Peak occurred at
+step 1,373. Spare at peak: 12,041 MiB.
+
+Trend per 150-step block, by statistic, over the 1,500 steps:
+
+| statistic | slope | first block | last block |
+|---|---|---|---|
+| min | +29 MiB/block | 15,059 | 16,345 |
+| median | -101 MiB/block | 23,180 | 22,919 |
+| mean | -19 MiB/block | 23,032 | 23,373 |
+| p95 | +104 MiB/block | 28,671 | 30,663 |
+| max | +209 MiB/block | 30,617 | 33,463 |
+
+The median and mean do not rise; the p95 and max do. Increments in the running
+maximum across successive doublings of the step count were +1,084, +934, +1,164
+and +748 MiB, from step 94 to step 1,500.
+
+With `expandable_segments:True` occupancy falls between steps, so each step's
+figure reflects that step's demand rather than accumulated allocator history.
+The `plateau_step` field in the JSON is not meaningful under this setting: it
+reports 1,373, the step where the maximum fell.
+
 ## Running the scripts
 
 Each script runs as a single-GPU SageMaker training job in a PyTorch 2.10 /
 CUDA 13.0 container and takes no arguments. It clones Mol-1, installs it,
 downloads the checkpoint and the 9.8 GB MSA archive, fetches its structures
 from RCSB, runs the arms, and writes a JSON summary plus one log per arm to the
-job's output path. The job behind the results here billed 6,020 s, of which
-about 930 s was downloading the checkpoint and the MSA archive. Compute cost
-for every run behind this repository, including the failed attempts: $7.48.
+job's output path. The learning rate job billed 6,020 s and the 1,500-step
+memory job 12,805 s, each including about 930 s to download the checkpoint and
+the 9.8 GB MSA archive. Compute cost for every run behind this repository,
+including the failed attempts: $16.76.
 
 ## Contents
 
 ```
 stability_probe.py   the learning rate runs and the baseline evaluation
 memory_probe.py      the crop 384 memory runs
+long_soak_probe.py   the 1,500-step crop 256 memory run
 VERIFICATION.md      parser bugs found, and the checks run against them
 results/
   baseline_eval.log            untouched checkpoint
@@ -129,4 +164,6 @@ results/
   lr1e-4.log
   lr1e-5.log
   stability_probe.json         parsed metrics, per-step GPU occupancy summary
+  c256_d8_expandable_1500.log  the 1,500-step run
+  long_soak.json               its parsed metrics and occupancy curve
 ```
